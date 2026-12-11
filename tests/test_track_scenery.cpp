@@ -1,3 +1,5 @@
+#include "Track/ChampionIO.hpp"
+#include <fstream>
 #include "Track/TrackScenery.hpp"
 #include "Track/TrackIO.hpp"
 #include "CameraView.hpp"
@@ -71,7 +73,7 @@ TEST_CASE("Les bandes epousent les deux sens de virage", "[scenery]") {
 }
 
 TEST_CASE("Les arbres restent eloignes de toutes les portions de piste", "[scenery]") {
-	const auto track = TrackIO::load(std::filesystem::path(F1_SOURCE_DIR) / "circuits/Le_Mans.track");
+	const auto track = [] { std::ifstream input{std::string{F1_SOURCE_DIR} + "/circuits/Le_Mans_2.f1"}; return ChampionIO::read(input).track; }();
 	const auto scene = buildTrackScenery(track);
 	REQUIRE_FALSE(scene.trees.empty());
 	REQUIRE(scene.trees.size() <= TrackScenery::maxTrees);

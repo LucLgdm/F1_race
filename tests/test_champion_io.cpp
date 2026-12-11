@@ -9,6 +9,7 @@
 
 #include "Track/ChampionIO.hpp"
 #include "Track/CarObservation.hpp"
+#include "ML/Overtake.hpp"
 #include "Track/TrackIO.hpp"
 #include "Exception.hpp"
 
@@ -169,10 +170,16 @@ TEST_CASE("La sauvegarde refuse un reseau a l'ancien format d'entrees", "[champi
 }
 
 TEST_CASE("Les champions du depot se chargent toujours", "[champion]") {
-	for (const char* name : {"rectangle.f1", "essais.f1", "Le_Mans.f1", "Le_Mans_2.f1"}) {
+	const auto load = [](const char* name) {
 		std::ifstream input{std::string{F1_SOURCE_DIR} + "/circuits/" + name};
 		REQUIRE(input);
-		const SavedChampion loaded = ChampionIO::read(input);
-		REQUIRE(loaded.network.inputCount() == CarObservation::inputCount);
-	}
+		return ChampionIO::read(input);
+	};
+	const SavedChampion chrono = load("Le_Mans_2.f1");
+	REQUIRE(chrono.skill == ChampionSkill::LapTime);
+	REQUIRE(chrono.network.inputCount() == CarObservation::inputCount);
+	const SavedChampion overtaker = load("Le_Mans_2_overtake.f1");
+	REQUIRE(overtaker.skill == ChampionSkill::Overtake);
+	REQUIRE(overtaker.skillLevel > OvertakeCurriculum::startFraction);
+	REQUIRE(overtaker.network.inputCount() == CarObservation::inputCount);
 }

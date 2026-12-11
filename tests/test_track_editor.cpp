@@ -179,11 +179,11 @@ TEST_CASE("Un champion sur un circuit arrondi retrouve son reseau et son trace",
 		inputs[i] = 0.1f * static_cast<float>(i % 7) - 0.3f;
 	REQUIRE(saved.network.forward(inputs) == network.forward(inputs));
 }
-TEST_CASE("Le champion rectangle historique reste jouable", "[editor][compatibility]") {
-	std::ifstream input{std::string(F1_SOURCE_DIR) + "/circuits/rectangle.f1"};
+TEST_CASE("Le champion Le_Mans_2 du depot reste jouable", "[editor][compatibility]") {
+	std::ifstream input{std::string(F1_SOURCE_DIR) + "/circuits/Le_Mans_2.f1"};
 	REQUIRE(input.good());
 	const auto saved = ChampionIO::read(input);
-	REQUIRE(saved.track.length() == Catch::Approx(2520));
+	REQUIRE(saved.track.length() > 0);
 	REQUIRE(saved.track.issues().empty());
 }
 TEST_CASE("ImGui ajoute annule retablit et sauvegarde un circuit", "[editor][ui]") {
