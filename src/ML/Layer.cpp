@@ -16,7 +16,7 @@ Layer::Layer(std::vector<Neuron> neurons) : _neurons(std::move(neurons)) {
 
 Layer::Layer(std::size_t inputCount, std::size_t neuronCount, Activation activation) {
 	if (inputCount == 0 || neuronCount == 0)
-		throw ("Layer dimensions must be positive");
+		throw neuralError("Layer dimensions must be positive");
 
 	_neurons.reserve(neuronCount);
 	for(std::size_t i = 0; i < neuronCount; ++i) {
@@ -47,6 +47,14 @@ std::vector<float> Layer::backward(std::span<const float> inputs, std::span<cons
 		}
 	}
 	return inputGradients;
+}
+
+Layer Layer::remapInputs(std::size_t inputCount, std::span<const std::size_t> mapping) const {
+	std::vector<Neuron> neurons;
+	neurons.reserve(_neurons.size());
+	for (const Neuron& neuron : _neurons)
+		neurons.push_back(neuron.remapInputs(inputCount, mapping));
+	return Layer{std::move(neurons)};
 }
 
 void Layer::mutate(float probability, float strength, std::mt19937& generator) {

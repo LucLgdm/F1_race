@@ -12,9 +12,7 @@
 
 Agent::Agent(const Track& track, Vec2 startPosition, std::optional<float> startingRaceCoordinate)
 	: _track(track), _simulation(track, startPosition),
-	  _network(std::vector<Layer>{Layer{8, 16, Activation::Tanh},
-								  Layer{16, 16, Activation::Tanh},
-								  Layer{16, 3, Activation::Tanh}}),
+	  _network(makeNetwork()),
 	  _progress(track.length(), track.progressAt(startPosition)),
 	  _startingRaceCoordinate(startingRaceCoordinate.value_or(
 		  std::remainder(_simulation.location().coordinate, track.length()))),
@@ -23,12 +21,22 @@ Agent::Agent(const Track& track, Vec2 startPosition, std::optional<float> starti
 		throw neuralError("Starting race coordinate must be finite");
 }
 
-void Agent::step(float dt) {
+Network Agent::makeNetwork() {
+	return Network{std::vector<Layer>{Layer{CarObservation::inputCount, 16, Activation::Tanh},
+									  Layer{16, 16, Activation::Tanh},
+									  Layer{16, 3, Activation::Tanh}}};
+}
+
+Network Agent::upgradeLegacyNetwork(const Network& legacy) {
+	return legacy.remapInputs(CarObservation::inputCount, CarObservation::legacyInputIndices);
+}
+
+void Agent::step(float dt, std::span<const OpponentState> opponents) {
 	if (!_active)
 		return;
 
-	const auto observation = _simulation.observe();
-	const auto inputs = observation.normalized(40.0f, 50.0f);
+	const auto observation = _simulation.observe(opponents);
+	const auto inputs = observation.normalized(Simulation::sensorRange, 50.0f);
 
 	const auto outputs = _network.forward(inputs);
 	if (outputs.size() != 3)
@@ -38,8 +46,11 @@ void Agent::step(float dt) {
 	controls.steering = std::clamp(outputs[0], -1.0f, 1.0f);
 	controls.throttle = std::clamp(outputs[1], 0.0f, 1.0f);
 	controls.brake    = std::clamp(outputs[2], 0.0f, 1.0f);
+	if (_speedLimit && _simulation.car().speed() >= *_speedLimit)
+		controls.throttle = 0.0f;
 
 	const bool collided = _simulation.step(controls, dt);
+	_crashed = _crashed || collided;
 	_progress.update(_simulation.location().coordinate, dt);
 	_elapsedTime += dt;
 	if (collided || _elapsedTime >= _maxDuration || _progress.hasStalled(_maxTimeWithoutProgress)
@@ -76,6 +87,8 @@ const Network& Agent::network() const noexcept {
 }
 
 void Agent::setNetwork(const Network& network) {
+	if (network.inputCount() != CarObservation::inputCount || network.outputCount() != 3)
+		throw neuralError("A driving network must read the current observation and produce three outputs");
 	_network = network;
 }
 
@@ -95,7 +108,20 @@ void Agent::reset() {
 	_simulation.reset();
 	_progress.reset(_simulation.location().coordinate);
 	_active = true;
+	_crashed = false;
+	_contact = false;
 	_elapsedTime = 0.0f;
+}
+
+void Agent::registerContact() noexcept {
+	_contact = true;
+	_active = false;
+}
+
+void Agent::setSpeedLimit(std::optional<float> limit) {
+	if (limit && (!std::isfinite(*limit) || *limit <= 0.0f))
+		throw neuralError("Speed limit must be finite and positive");
+	_speedLimit = limit;
 }
 
 void Agent::mutateNetwork(float probability, float strength, std::mt19937& generator) {
@@ -103,11 +129,5 @@ void Agent::mutateNetwork(float probability, float strength, std::mt19937& gener
 }
 
 void Agent::randomizeNetwork() {
-	_network = Network{
-		std::vector<Layer> {
-			Layer{8, 16, Activation::Tanh},
-			Layer{16, 16, Activation::Tanh},
-			Layer{16, 3, Activation::Tanh}
-		}
-	};
+	_network = makeNetwork();
 }

@@ -26,7 +26,9 @@ class Simulation {
 		void reset();
 		[[nodiscard]] const TrackLocation& location() const noexcept { return _location; }
 		[[nodiscard]] const Car& car() const noexcept;
-		[[nodiscard]] CarObservation observe() const;
+		[[nodiscard]] CarObservation observe(std::span<const OpponentState> opponents = {}) const;
+		// What the other cars of a race see of this one.
+		[[nodiscard]] OpponentState opponentState() const noexcept;
 		[[nodiscard]] std::size_t lapCount() const noexcept;
 		[[nodiscard]] float timePerTrack() const noexcept;
 		[[nodiscard]] float lastLapTime() const noexcept;
@@ -45,5 +47,6 @@ class Simulation {
 		float _lastLapTime = 0.0f;
 		bool _trackFinished = false;
 
+	public:
 		static constexpr float sensorRange = 40.0f;
 };

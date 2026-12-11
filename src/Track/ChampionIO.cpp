@@ -9,6 +9,7 @@
 
 #include "Track/ChampionIO.hpp"
 #include "Track/TrackIO.hpp"
+#include "Track/CarObservation.hpp"
 
 namespace {
 	const char* activationName(Activation activation) {
@@ -57,20 +58,27 @@ namespace {
 	}
 }
 
-void ChampionIO::write(std::ostream& output, const Track& track, const Network& network, float lapTime) {
+void ChampionIO::write(std::ostream& output, const Track& track, const Network& network, float lapTime,
+					   ChampionSkill skill, float skillLevel) {
 	if (!std::isfinite(lapTime) || lapTime <= 0.0f)
 		throw IOError("Invalid champion lap time");
+	if (!std::isfinite(skillLevel) || skillLevel < 0.0f)
+		throw IOError("Invalid champion skill level");
+	if (network.inputCount() != CarObservation::inputCount || network.outputCount() != 3)
+		throw IOError("Only networks using the current observation encoding can be saved");
 	
 	output.imbue(std::locale::classic());
 	output << std::setprecision(std::numeric_limits<float>::max_digits10);
 
 	if (!track.issues().empty())
 		throw IOError("Cannot save a champion on an invalid track");
-	output << "F1_CHAMPION 2\n";
+	output << "F1_CHAMPION 3\n";
 	TrackIO::write(output, track);
 
-	output << "OBSERVATIONS 1 40 50" << std::endl;
+	output << "OBSERVATIONS 2 40 50" << std::endl;
 	output << "CONTROLS 1" << std::endl;
+	output << "SKILL " << (skill == ChampionSkill::Overtake ? "overtake" : "laptime") << ' ' << skillLevel
+		   << std::endl;
 
 	output << "LAP_TIME " << lapTime << std::endl;
 	output << "LAYERS " << network._layers.size() << std::endl;
@@ -101,11 +109,11 @@ SavedChampion ChampionIO::read(std::istream& input) {
 
 	expect(input, "F1_CHAMPION");
 	int version;
-	if (!(input >> version) || (version != 1 && version != 2))
+	if (!(input >> version) || version < 1 || version > 3)
 		throw IOError("Unsupported champion format");
 
 	Track track = [&]() {
-		if (version == 2) return TrackIO::read(input);
+		if (version >= 2) return TrackIO::read(input);
 		expect(input, "RECTANGLE");
 		const float width = readFloat(input);
 		const float height = readFloat(input);
@@ -121,13 +129,28 @@ SavedChampion ChampionIO::read(std::istream& input) {
 		throw IOError("Missing observation version");
 	const float sensorRange = readFloat(input);
 	const float maxSpeed = readFloat(input);
-	if (observationVersion != 1 || sensorRange != 40.0f || maxSpeed != 50.0f)
+	// Version 2 observations only exist in version 3 files.
+	if ((observationVersion != 1 && !(observationVersion == 2 && version == 3))
+		|| sensorRange != 40.0f || maxSpeed != 50.0f)
 		throw IOError("Incompatible observation configuration");
 
 	expect(input, "CONTROLS");
 	int controlsVersion;
 	if (!(input >> controlsVersion) || controlsVersion != 1)
 		throw IOError("Incompatible controls configuration");
+
+	ChampionSkill skill = ChampionSkill::LapTime;
+	float skillLevel = 0.0f;
+	if (version == 3) {
+		expect(input, "SKILL");
+		std::string name;
+		if (!(input >> name) || (name != "laptime" && name != "overtake"))
+			throw IOError("Unknown champion skill");
+		skill = name == "overtake" ? ChampionSkill::Overtake : ChampionSkill::LapTime;
+		skillLevel = readFloat(input);
+		if (skillLevel < 0.0f)
+			throw IOError("Invalid champion skill level");
+	}
 
 	expect(input, "LAP_TIME");
 	const float lapTime = readFloat(input);
@@ -139,7 +162,8 @@ SavedChampion ChampionIO::read(std::istream& input) {
 	std::vector<Layer> layers;
 	layers.reserve(layerCount);
 
-	std::size_t expectedInputs = 8;
+	const std::size_t savedInputs = observationVersion == 1 ? 8 : CarObservation::inputCount;
+	std::size_t expectedInputs = savedInputs;
 	std::size_t parameterCount = 0;
 
 	for (std::size_t l = 0; l < layerCount; ++l) {
@@ -185,5 +209,9 @@ SavedChampion ChampionIO::read(std::istream& input) {
 	if (!input.eof())
 		throw IOError("Unexpected data after champion");
 
-	return SavedChampion{std::move(track), Network{std::move(layers)}, lapTime};
+	Network network{std::move(layers)};
+	const bool legacy = observationVersion == 1;
+	if (legacy)
+		network = network.remapInputs(CarObservation::inputCount, CarObservation::legacyInputIndices);
+	return SavedChampion{std::move(track), std::move(network), lapTime, skill, skillLevel, legacy};
 }

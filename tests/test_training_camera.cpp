@@ -5,9 +5,9 @@
 namespace {
 Network constantControls(float throttle, float brake = 0.0f) {
 	return Network{std::vector<Layer>{Layer{std::vector<Neuron>{
-		Neuron{std::vector<float>(8, 0), 0, Activation::Linear},
-		Neuron{std::vector<float>(8, 0), throttle, Activation::Linear},
-		Neuron{std::vector<float>(8, 0), brake, Activation::Linear}
+		Neuron{std::vector<float>(CarObservation::inputCount, 0), 0, Activation::Linear},
+		Neuron{std::vector<float>(CarObservation::inputCount, 0), throttle, Activation::Linear},
+		Neuron{std::vector<float>(CarObservation::inputCount, 0), brake, Activation::Linear}
 	}}}};
 }
 

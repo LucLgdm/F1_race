@@ -62,8 +62,13 @@ const Car& Simulation::car() const noexcept {
 	return _car;
 }
 
-CarObservation Simulation::observe() const {
-	return observeCar(_car, _track, sensorRange, &_location);
+CarObservation Simulation::observe(std::span<const OpponentState> opponents) const {
+	return observeCar(_car, _track, sensorRange, &_location, opponents);
+}
+
+OpponentState Simulation::opponentState() const noexcept {
+	return OpponentState{_car.position(), _car.heading(), _car.speed(), _location.coordinate,
+						 _location.lateralDistance, _car.collisionRadius()};
 }
 
 std::size_t Simulation::lapCount() const noexcept {

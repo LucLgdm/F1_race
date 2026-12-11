@@ -75,6 +75,7 @@ if(BUILD_TESTING)
 		tests/test_track_editor.cpp
 		tests/test_training_camera.cpp
 		tests/test_track_scenery.cpp
+		tests/test_observation.cpp
 		src/Simulation.cpp
 		src/Track/Car.cpp
 		src/Track/TrackEditor.cpp

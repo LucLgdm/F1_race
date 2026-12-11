@@ -34,6 +34,9 @@ class Neuron {
 		float weightedSum(std::span<const float> inputs) const;
 		std::vector<float> backward(std::span<const float> inputs, float outputGradient, float learningRate);
 		void mutate(float probability, float strength, std::mt19937& generator);
+		// Neuron with `inputCount` weights: weight i moves to mapping[i], every other weight is 0.
+		[[nodiscard]] Neuron remapInputs(std::size_t inputCount, std::span<const std::size_t> mapping) const;
+		[[nodiscard]] std::size_t inputCount() const noexcept { return _weights.size(); }
 
 	private:
 		std::vector<float> _weights;

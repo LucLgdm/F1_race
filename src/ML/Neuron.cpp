@@ -87,6 +87,20 @@ std::vector<float> Neuron::backward(std::span<const float> inputs, float outputG
  * the standard deviation of the perturbations added
  ******************************************************************/
 
+Neuron Neuron::remapInputs(std::size_t inputCount, std::span<const std::size_t> mapping) const {
+	if (mapping.size() != _weights.size())
+		throw neuralError("Input mapping must give a destination for every weight");
+	std::vector<float> weights(inputCount, 0.0f);
+	std::vector<bool> used(inputCount, false);
+	for (std::size_t i = 0; i < mapping.size(); ++i) {
+		if (mapping[i] >= inputCount || used[mapping[i]])
+			throw neuralError("Input mapping must be injective and in range");
+		used[mapping[i]] = true;
+		weights[mapping[i]] = _weights[i];
+	}
+	return Neuron{std::move(weights), _bias, _activation};
+}
+
 void Neuron::mutate(float probability, float strength, std::mt19937& generator) {
 	if (!std::isfinite(probability) || probability < 0.0f
 		|| probability > 1.0f || !std::isfinite(strength)

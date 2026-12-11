@@ -23,6 +23,9 @@ class Layer {
 
 		std::vector<float> backward(std::span<const float> inputs, std::span<const float> outputGradients, float learningRate);
 		void mutate(float probability, float strength, std::mt19937& generator);
+		[[nodiscard]] Layer remapInputs(std::size_t inputCount, std::span<const std::size_t> mapping) const;
+		[[nodiscard]] std::size_t inputCount() const noexcept { return _neurons.front().inputCount(); }
+		[[nodiscard]] std::size_t outputCount() const noexcept { return _neurons.size(); }
 	
 	private:
 		std::vector<Neuron> _neurons;

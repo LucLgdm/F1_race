@@ -168,13 +168,15 @@ TEST_CASE("La lecture de circuits refuse les formats et dimensions invalides", "
 }
 TEST_CASE("Un champion sur un circuit arrondi retrouve son reseau et son trace", "[editor][champion]") {
 	const Track track = roundedLoop();
-	const Network network{std::vector<Layer>{Layer{8, 3, Activation::Tanh}}};
+	const Network network{std::vector<Layer>{Layer{CarObservation::inputCount, 3, Activation::Tanh}}};
 	std::stringstream data;
 	ChampionIO::write(data, track, network, 42.5f);
 	const auto saved = ChampionIO::read(data);
 	REQUIRE(saved.track.length() == track.length());
 	REQUIRE(saved.lapTime == 42.5f);
-	const std::array<float, 8> inputs{{0.1f, 0.2f, 0.5f, 0.6f, 0.1f, 0.3f, 0, 1}};
+	std::array<float, CarObservation::inputCount> inputs{};
+	for (std::size_t i = 0; i < inputs.size(); ++i)
+		inputs[i] = 0.1f * static_cast<float>(i % 7) - 0.3f;
 	REQUIRE(saved.network.forward(inputs) == network.forward(inputs));
 }
 TEST_CASE("Le champion rectangle historique reste jouable", "[editor][compatibility]") {

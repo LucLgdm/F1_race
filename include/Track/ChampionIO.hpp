@@ -24,14 +24,24 @@
 #include <utility>
 #include <vector>
 
+// What the saved network was selected for.
+enum class ChampionSkill {
+	LapTime,  // fastest solo lap
+	Overtake  // overtaking a pace car; skillLevel = pace car speed fraction reached
+};
+
 struct SavedChampion {
 	Track track;
-	Network network;
-	float lapTime;
+	Network network; // always uses the current observation encoding (CarObservation::inputCount inputs)
+	float lapTime;	 // solo lap time of this network, seconds
+	ChampionSkill skill = ChampionSkill::LapTime;
+	float skillLevel = 0.0f;
+	bool upgradedFromLegacy = false; // file used observation version 1, weights were remapped
 };
 
 class ChampionIO {
 	public:
-		static void write(std::ostream& output, const Track& track, const Network& network, float lapTime);
+		static void write(std::ostream& output, const Track& track, const Network& network, float lapTime,
+						  ChampionSkill skill = ChampionSkill::LapTime, float skillLevel = 0.0f);
 		[[nodiscard]] static SavedChampion read(std::istream& input);
 };
