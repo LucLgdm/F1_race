@@ -76,6 +76,7 @@ if(BUILD_TESTING)
 		tests/test_training_camera.cpp
 		tests/test_track_scenery.cpp
 		tests/test_observation.cpp
+		tests/test_evolution.cpp
 		src/Simulation.cpp
 		src/Track/Car.cpp
 		src/Track/TrackEditor.cpp
@@ -88,6 +89,7 @@ if(BUILD_TESTING)
 		src/ML/Network.cpp
 		src/ML/ProgressTracker.cpp
 		src/ML/Agent.cpp
+		src/ML/Evolution.cpp
 		src/Track/Track.cpp
 		src/Track/Bvh2D.cpp
 		src/Track/TrackScenery.cpp
