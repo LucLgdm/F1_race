@@ -12,11 +12,17 @@
 #include <cstddef>
 #include <string>
 
+enum class TrainingMode {
+	LapTime, // solo laps, fastest lap wins
+	Overtake // pass a speed-capped pace car driven by the lap time champion
+};
+
 struct TrainingSettings {
 	bool paused = true;
 	bool showSimulation = true;
 	bool accelerated = false;
 	bool trackOverview = false;
+	TrainingMode mode = TrainingMode::LapTime;
 };
 
 struct TrainingStats {
@@ -26,6 +32,14 @@ struct TrainingStats {
 
 	bool hasChampion = false;
 	float bestLapTime = 0.0f;
+	float mutationScale = 1.0f;
+
+	// Overtake mode only.
+	float paceSpeedFraction = 0.0f;
+	std::size_t round = 0;
+	std::size_t rounds = 0;
+	std::size_t lastCleanOvertakes = 0; // best agent of the last generation, out of `rounds`
+	std::size_t lastPopulationOvertakes = 0; // clean overtakes of the whole population, last generation
 };
 
 

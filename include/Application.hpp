@@ -26,6 +26,8 @@
 #include "Renderer.hpp"
 #include "ML/Agent.hpp"
 #include "ML/Selection.hpp"
+#include "ML/Evolution.hpp"
+#include "ML/OvertakeTrainer.hpp"
 #include "Track/ChampionIO.hpp"
 #include "ImGui/ImGuiLayer.hpp"
 #include "Track/TrackEditor.hpp"
@@ -43,7 +45,9 @@ class Application {
 		void run();
 		void handleKey(CarControls&);
 
-		void stepTraining(float dt);
+		// Advance every agent (or overtaking heat) by `ticks` steps of `dt`,
+		// optionally on several threads, then close the generation if it is over.
+		void stepTraining(float dt, int ticks = 1, bool parallel = false);
 
 	private:
 		GLFWwindow* _window = nullptr;
@@ -63,9 +67,21 @@ class Application {
 		std::mt19937 _generator{std::random_device{}()};
 		std::size_t _generation = 1;
 
+		static constexpr std::size_t populationSize = 20;
+
+		// Networks of the current generation, one per agent (or heat).
+		std::vector<Network> _population;
+		Evolution _evolution;
+
 		// Optional is a Network which doen't exist yet
 		std::optional<Network> _bestNetwork;
 		float _bestLapTime = std::numeric_limits<float>::infinity();
+		float _bestProgress = 0.0f; // best unfinished trial, before the first lap
+
+		// Overtake training: each learner races its own pace car (see OvertakeTrainer).
+		TrainingMode _mode = TrainingMode::LapTime;
+		std::optional<OvertakeTrainer> _overtake;
+		std::optional<OvertakeTrainer::GenerationReport> _lastOvertakeReport;
 
 		ImGuiLayer _imGuiLayer;
 		TrainingSettings _trainingSettings;
@@ -76,6 +92,10 @@ class Application {
 		void useEditorTrack(TrackEditorRequest request);
 		void initGLFW();
 		void initOpenGL();
-		void evolvePopulation(std::size_t bestIndex);
+		void seedPopulation(const Network* seed);
+		void finishLapGeneration();
+		void setTrainingMode(TrainingMode mode, float paceSpeedFraction = OvertakeCurriculum::startFraction);
+		void reportOvertakeGeneration(OvertakeTrainer::GenerationReport report);
+		[[nodiscard]] std::string overtakeChampionFile() const;
 		void loadChampion(const ChampionLoadRequest& request);
 };

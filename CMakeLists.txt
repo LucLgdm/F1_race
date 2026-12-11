@@ -4,6 +4,7 @@ project(F1_race LANGUAGES C CXX)
 
 find_package(glfw3 CONFIG REQUIRED)
 find_package(OpenGL REQUIRED)
+find_package(Threads REQUIRED)
 
 add_executable(F1_race
 	src/main.cpp
@@ -24,6 +25,9 @@ add_executable(F1_race
 	src/ML/Network.cpp
 	src/ML/testML.cpp
 	src/ML/Agent.cpp
+	src/ML/Evolution.cpp
+	src/ML/Overtake.cpp
+	src/ML/OvertakeTrainer.cpp
 	src/ML/ProgressTracker.cpp
 	src/ImGui/ImGuiLayer.cpp
 )
@@ -52,6 +56,7 @@ target_include_directories(F1_race PRIVATE
 target_link_libraries(F1_race PRIVATE
 	glfw
 	OpenGL::GL
+	Threads::Threads
 )
 
 # Tests automatiques
@@ -77,6 +82,7 @@ if(BUILD_TESTING)
 		tests/test_track_scenery.cpp
 		tests/test_observation.cpp
 		tests/test_evolution.cpp
+		tests/test_overtake.cpp
 		src/Simulation.cpp
 		src/Track/Car.cpp
 		src/Track/TrackEditor.cpp
@@ -90,6 +96,8 @@ if(BUILD_TESTING)
 		src/ML/ProgressTracker.cpp
 		src/ML/Agent.cpp
 		src/ML/Evolution.cpp
+		src/ML/Overtake.cpp
+		src/ML/OvertakeTrainer.cpp
 		src/Track/Track.cpp
 		src/Track/Bvh2D.cpp
 		src/Track/TrackScenery.cpp
@@ -105,7 +113,7 @@ if(BUILD_TESTING)
 
 	target_compile_definitions(F1_tests PRIVATE F1_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
 	target_compile_features(F1_tests PRIVATE cxx_std_20)
-	target_link_libraries(F1_tests PRIVATE Catch2::Catch2WithMain)
+	target_link_libraries(F1_tests PRIVATE Catch2::Catch2WithMain Threads::Threads)
 
 	include(Catch)
 	catch_discover_tests(F1_tests ADD_TAGS_AS_LABELS)
@@ -152,11 +160,15 @@ if(BUILD_BENCHMARKS)
 		src/Track/LapCounter.cpp
 		src/Simulation.cpp
 		src/ML/Agent.cpp
+		src/ML/Evolution.cpp
+		src/ML/Overtake.cpp
+		src/ML/OvertakeTrainer.cpp
 		src/ML/Network.cpp
 		src/ML/Layer.cpp
 		src/ML/Neuron.cpp
 		src/ML/ProgressTracker.cpp
 	)
+	target_link_libraries(F1_training_benchmark PRIVATE Threads::Threads)
 	target_include_directories(F1_training_benchmark PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 	target_compile_features(F1_training_benchmark PRIVATE cxx_std_20)
 	set_target_properties(F1_training_benchmark PROPERTIES CXX_EXTENSIONS OFF)

@@ -10,7 +10,9 @@
 #include "Application.hpp"
 #include "CameraView.hpp"
 #include "TrainingCamera.hpp"
+#include "Parallel.hpp"
 #include <cmath>
+#include <functional>
 #include <sstream>
 
 Application::Application() {}
@@ -76,12 +78,38 @@ void Application::run() {
 		} else {
 			TrainingStats stats;
 			stats.generation = _generation;
-			stats.populationSize = _agents.size();
-			stats.activeAgents = static_cast<std::size_t>(
-				std::count_if(_agents.begin(), _agents.end(), [](const Agent& a) { return a.isActive(); }));
 			stats.hasChampion = _bestNetwork.has_value();
 			stats.bestLapTime = stats.hasChampion ? _bestLapTime : 0;
+			stats.mutationScale = _evolution.strengthScale();
+			if (_overtake) {
+				const auto& heats = _overtake->heats();
+				stats.mutationScale = _overtake->evolution().strengthScale();
+				stats.populationSize = heats.size();
+				stats.activeAgents = static_cast<std::size_t>(std::count_if(
+					heats.begin(), heats.end(), [](const OvertakeHeat& h) { return !h.finished(); }));
+				stats.paceSpeedFraction = _overtake->curriculum().paceSpeedFraction();
+				stats.round = _overtake->round();
+				stats.rounds = OvertakeTrainer::rounds;
+				if (_lastOvertakeReport) {
+					stats.lastCleanOvertakes = _lastOvertakeReport->bestClean;
+					stats.lastPopulationOvertakes = _lastOvertakeReport->populationClean;
+				}
+			} else {
+				stats.populationSize = _agents.size();
+				stats.activeAgents = static_cast<std::size_t>(
+					std::count_if(_agents.begin(), _agents.end(), [](const Agent& a) { return a.isActive(); }));
+			}
 			_imGuiLayer.render(_trainingSettings, stats);
+			if (_trainingSettings.mode != _mode) {
+				try {
+					setTrainingMode(_trainingSettings.mode);
+					_imGuiLayer.setError("");
+				} catch (const std::exception& e) {
+					_trainingSettings.mode = _mode;
+					_imGuiLayer.setError(e.what());
+				}
+				accumulator = 0;
+			}
 			cameraPanelRight = _imGuiLayer.panelRight();
 			if (_imGuiLayer.takeEditorRequest()) {
 				_editor.setTrack(_track, _activeTrackFile);
@@ -141,8 +169,9 @@ void Application::run() {
 				Clock::now() + std::chrono::milliseconds{100};
 
 			try {
+				// Two simulated seconds per chunk, spread over the CPU cores.
 				do {
-					stepTraining(static_cast<float>(fixedDt));
+					stepTraining(static_cast<float>(fixedDt), 240, true);
 				} while (Clock::now() < deadline);
 			} catch (const std::exception& e) {
 				_trainingSettings.paused = true;
@@ -189,6 +218,16 @@ void Application::run() {
 				_renderer.drawCar(_manual->car());
 				if (_showSensors)
 					_renderer.drawSensors(_manual->car(), _track);
+			} else if (_trainingSettings.showSimulation && _overtake && !_overtake->heats().empty()) {
+				// Identical scenarios: every learner (red) chases the same pace car (blue).
+				const auto& heats = _overtake->heats();
+				beginCameraFrame(heats.front().pace().car().position());
+				_renderer.drawTrack(_track);
+				for (const auto& heat : heats)
+					_renderer.drawCar(heat.pace().car(), 0.2f, 0.5f, 1.0f);
+				for (const auto& heat : heats)
+					if (!heat.finished())
+						_renderer.drawCar(heat.learner().car());
 			} else if (_trainingSettings.showSimulation && !_agents.empty()) {
 				_followedAgent = selectTrainingCameraTarget(_agents, _followedAgent);
 				beginCameraFrame(_agents[*_followedAgent].car().position());
@@ -202,12 +241,33 @@ void Application::run() {
 	}
 }
 
+void Application::seedPopulation(const Network* seed) {
+	_population.clear();
+	_population.reserve(populationSize);
+	if (!seed) {
+		for (std::size_t i = 0; i < populationSize; ++i)
+			_population.push_back(Agent::makeNetwork());
+		return;
+	}
+	// The seed itself, then mutants spread over the evolution tiers.
+	_population.push_back(*seed);
+	const auto& tiers = _evolution.config().tiers;
+	for (std::size_t i = 1; i < populationSize; ++i) {
+		Network mutant = *seed;
+		const MutationTier& tier = tiers[i % tiers.size()];
+		mutant.mutate(tier.probability, tier.strength, _generator);
+		_population.push_back(std::move(mutant));
+	}
+}
+
 void Application::resetPopulation(const Network* network, bool replay) {
 	constexpr float distanceBeforeLine = 6.0f;
 	constexpr float stagger = 6.0f;
 	constexpr float carRadius = 2.3f;
 
-	const std::size_t count = replay ? 1 : 20;
+	if (!replay)
+		seedPopulation(network);
+	const std::size_t count = replay ? 1 : _population.size();
 
 	// Jusqu'à 3 m de chaque côté, en conservant une marge au bord.
 	const float lateralOffset = replay ? 0.0f : std::min(
@@ -217,6 +277,7 @@ void Application::resetPopulation(const Network* network, bool replay) {
 		throw trackError("Track is too narrow for two starting columns");
 
 	_followedAgent.reset();
+	_overtake.reset();
 	_agents.clear();
 	_agents.reserve(count);
 
@@ -243,8 +304,10 @@ void Application::resetPopulation(const Network* network, bool replay) {
 
 		_agents.emplace_back(_track, start, coordinate);
 
-		if (network)
+		if (replay && network)
 			_agents.back().setNetwork(*network);
+		else if (!replay)
+			_agents.back().setNetwork(_population[i]);
 	}
 	_generationEvaluated = false;
 }
@@ -267,6 +330,11 @@ void Application::useEditorTrack(TrackEditorRequest request) {
 	_bestLapTime = std::numeric_limits<float>::infinity();
 	_replayChampion = false;
 	_generation = 1;
+	_bestProgress = 0.0f;
+	_evolution.reset();
+	_mode = TrainingMode::LapTime;
+	_trainingSettings.mode = TrainingMode::LapTime;
+	_overtake.reset();
 	if (request.manual)
 		_manual.emplace(_track, _track.startPosition());
 	else {
@@ -304,105 +372,149 @@ void Application::useEditorTrack(TrackEditorRequest request) {
 	_editing = false;
 }
 
-void Application::evolvePopulation(std::size_t bestIndex) {
-	const bool refining = _bestNetwork.has_value();
-	
-	// independent copies before the modification
-	const Network parent = refining ? *_bestNetwork : _agents.at(bestIndex).network();
+void Application::stepTraining(float dt, int ticks, bool parallel) {
+	if (_overtake) {
+		if (auto report = _overtake->step(dt, ticks, parallel))
+			reportOvertakeGeneration(std::move(*report));
+		return;
+	}
 
-	std::size_t offspringIndex = 0;
+	// Lap time agents never interact, so each one can run on its own thread.
+	const auto run = [&](std::size_t i) {
+		for (int t = 0; t < ticks && _agents[i].isActive(); ++t)
+			_agents[i].step(dt);
+	};
+	if (parallel)
+		parallelFor(_agents.size(), run);
+	else
+		for (std::size_t i = 0; i < _agents.size(); ++i)
+			run(i);
+
+	if (_replayChampion)
+		return;
+
+	if (!_generationEvaluated && !_agents.empty()
+		&& std::none_of(_agents.begin(), _agents.end(), [](const Agent& agent) { return agent.isActive(); })) {
+		_generationEvaluated = true;
+		finishLapGeneration();
+	}
+}
+
+void Application::finishLapGeneration() {
+	std::vector<AgentScore> scores;
+	scores.reserve(_agents.size());
+	for (const Agent& agent : _agents)
+		scores.push_back(AgentScore{agent.lapCount() > 0, agent.lastLapTime(), agent.bestProgress()});
+
+	const auto ranking = rankPopulation(scores.size(), [&](std::size_t a, std::size_t b) {
+		return isBetterScore(scores[a], scores[b]);
+	});
+	const std::size_t bestIndex = ranking.front();
+	const Agent& best = _agents[bestIndex];
+	const AgentScore& result = scores[bestIndex];
+
+	bool improved = false;
+	if (result.completedLap && result.lapTime < _bestLapTime) {
+		std::ostringstream output;
+		ChampionIO::write(output, _track, best.network(), result.lapTime);
+		TrackIO::saveText(_championFile, output.str());
+		_bestLapTime = result.lapTime;
+		_bestNetwork = best.network();
+		improved = true;
+		std::cout << "Nouveau record sauvegarde: " << _bestLapTime << " s" << std::endl;
+	} else if (!_bestNetwork && result.progress > _bestProgress) {
+		_bestProgress = result.progress;
+		improved = true;
+	}
+
+	std::cout << "Generation " << _generation << " | Meilleur agent : " << bestIndex;
+	if (result.completedLap)
+		std::cout << " | Tour termine en " << result.lapTime << " s";
+	else
+		std::cout << " | Progression : " << result.progress << " m";
+	if (_bestNetwork.has_value())
+		std::cout << " | Record global : " << _bestLapTime << " s";
+	std::cout << " | Mutations x" << _evolution.strengthScale() << std::endl;
+
+	std::vector<Network> current;
+	current.reserve(_agents.size());
+	for (const Agent& agent : _agents)
+		current.push_back(agent.network());
+
+	// Keep the all-time champion unless this generation's best already matches it.
+	const bool bestIsChampion = result.completedLap && result.lapTime <= _bestLapTime;
+	const Network* champion = _bestNetwork && !bestIsChampion ? &*_bestNetwork : nullptr;
+	// Fresh random networks only while nobody has completed a lap.
+	std::function<Network()> makeRandom;
+	if (!_bestNetwork)
+		makeRandom = [] { return Agent::makeNetwork(); };
+	_population = _evolution.nextGeneration(current, ranking, improved, _generator, champion, makeRandom);
 
 	for (std::size_t i = 0; i < _agents.size(); ++i) {
-		Agent& agent = _agents[i];
-		if (i == bestIndex) {
-			agent.setNetwork(parent);
-		}else if (refining) {
-			agent.setNetwork(parent);
-			const float strength = (offspringIndex % 2 == 0) ? 0.005f : 0.015f;
-			agent.mutateNetwork(0.02f, strength, _generator);
-			++offspringIndex;
-		}else{
-			++offspringIndex;
-			if (offspringIndex <= 6) {
-				agent.setNetwork(parent);
-				agent.mutateNetwork(0.05f, 0.03f, _generator);
-			} else if (offspringIndex <= 12) {
-				agent.setNetwork(parent);
-				agent.mutateNetwork(0.1f, 0.1f, _generator);
-			} else if (offspringIndex <= 17) {
-				agent.setNetwork(parent);
-				agent.mutateNetwork(0.2f, 0.3f, _generator);
-			} else {
-				if (_bestNetwork.has_value()) {
-					agent.setNetwork(parent);
-					agent.mutateNetwork(0.2f, 0.3f, _generator);
-				} else {
-					agent.randomizeNetwork();
-				}
-			}
-		}
-		agent.reset();
+		_agents[i].setNetwork(_population[i]);
+		_agents[i].reset();
 	}
 	_followedAgent.reset();
 	++_generation;
 	_generationEvaluated = false;
 }
 
-void Application::stepTraining(float dt) {
-	for (std::size_t i = 0; i < _agents.size(); ++i) {
-		Agent& agent = _agents[i];
-		if (!agent.isActive())
-			continue;
-
-		agent.step(dt);
-
-		// if (agent.trackFinished()) {
-		// 	std::cout << "Agent " << i << " | Tour " << agent.lapCount() << " | Temps " << agent.lastLapTime()
-		// 			  << " s" << std::endl;
-		// }
+void Application::setTrainingMode(TrainingMode mode, float paceSpeedFraction) {
+	// Checked first: a refused switch leaves the current training untouched.
+	if (mode == TrainingMode::Overtake && !OvertakeTrainer::roadWideEnough(_track))
+		throw trackError(OvertakeTrainer::narrowRoadMessage(_track));
+	_evolution.reset();
+	_generation = 1;
+	_replayChampion = false;
+	_followedAgent.reset();
+	_lastOvertakeReport.reset();
+	if (mode == TrainingMode::Overtake) {
+		if (!_bestNetwork)
+			throw neuralError("Il faut d'abord un champion : entraine en mode Chrono jusqu'a un tour complet, "
+							  "ou charge un fichier .f1.");
+		// The lap time champion drives the pace car and seeds the learners.
+		seedPopulation(&*_bestNetwork);
+		_agents.clear();
+		_overtake.emplace(_track, *_bestNetwork, std::move(_population), _generator(), paceSpeedFraction);
+		_population.clear();
+	} else {
+		_overtake.reset();
+		resetPopulation(_bestNetwork ? &*_bestNetwork : nullptr);
 	}
+	_mode = mode;
+	_trainingSettings.mode = _mode;
+	_trainingSettings.paused = true;
+}
 
-	if (_replayChampion)
-		return;
+void Application::reportOvertakeGeneration(OvertakeTrainer::GenerationReport report) {
+	std::cout << "Generation " << report.generation << " | Depassement | Lievre "
+			  << report.paceSpeedFraction * 100.0f << " % | Meilleur agent : " << report.bestIndex << " | "
+			  << report.bestClean << "/" << OvertakeTrainer::rounds << " propres | Population : "
+			  << report.populationClean << " | Score " << report.bestFitness << " | Mutations x"
+			  << report.mutationScale << std::endl;
 
-	if (!_generationEvaluated && !_agents.empty()) {
-		const bool allFinished =
-			std::all_of(_agents.begin(), _agents.end(), [](const Agent& agent) { return !agent.isActive(); });
-
-		if (allFinished) {
-			std::vector<AgentScore> scores;
-			scores.reserve(_agents.size());
-
-			for (const Agent& agent : _agents)
-				scores.push_back(AgentScore{agent.lapCount() > 0, agent.lastLapTime(), agent.bestProgress()});
-
-			const std::size_t bestIndex = selectBestIndex(scores);
-			const Agent& best = _agents[bestIndex];
-			const AgentScore& result = scores[bestIndex];
-
-			if (result.completedLap && result.lapTime < _bestLapTime) {
-				std::ostringstream output;
-				ChampionIO::write(output, _track, best.network(), result.lapTime);
-				TrackIO::saveText(_championFile, output.str());
-				_bestLapTime = result.lapTime;
-				_bestNetwork = best.network();
-				std::cout << "Nouveau record sauvegarde: " << _bestLapTime << " s" << std::endl;
-			}
-
-			std::cout << "Generation " << _generation << " | Meilleur agent : " << bestIndex;
-			if (result.completedLap) {
-				std::cout << " | Tour termine en " << result.lapTime << " s";
-			} else {
-				std ::cout << " | Progression : " << result.progress << " m";
-			}
-			if (_bestNetwork.has_value())
-				std::cout << " | Record global : " << _bestLapTime << " s";
-			std::cout << std::endl;
-
-			_generationEvaluated = true;
-			evolvePopulation(bestIndex);
+	// Save a clean overtaker that still completes laps on its own.
+	if (report.best && report.bestClean == OvertakeTrainer::rounds) {
+		if (const auto lapTime = measureSoloLapTime(_track, *report.best)) {
+			std::ostringstream output;
+			ChampionIO::write(output, _track, *report.best, *lapTime, ChampionSkill::Overtake,
+							  report.paceSpeedFraction);
+			TrackIO::saveText(overtakeChampionFile(), output.str());
+			std::cout << "Depasseur sauvegarde (" << overtakeChampionFile() << ", tour lance seul " << *lapTime
+					  << " s)" << std::endl;
 		}
 	}
+	if (report.levelUp)
+		std::cout << "Niveau suivant : lievre a " << _overtake->curriculum().paceSpeedFraction() * 100.0f << " %"
+				  << std::endl;
+	_generation = _overtake->generation();
+	report.best.reset();
+	_lastOvertakeReport = std::move(report);
+}
+
+std::string Application::overtakeChampionFile() const {
+	std::filesystem::path path = _championFile;
+	return (path.parent_path() / (path.stem().string() + "_overtake.f1")).string();
 }
 
 /*******************************
@@ -442,13 +554,33 @@ void Application::loadChampion(const ChampionLoadRequest& request) {
 	_championFile = request.path;
 	_replayChampion = request.mode == ChampionLoadMode::Replay;
 	_activeTrackFile = std::filesystem::path(request.path).replace_extension(".track").string();
-	resetPopulation(&*_bestNetwork, _replayChampion);
+	_bestProgress = 0.0f;
+	_evolution.reset();
+	_generation = 1;
+	if (saved.upgradedFromLegacy)
+		std::cout << "Ancien champion converti (nouvelles entrees a zero)" << std::endl;
 
-	if (_replayChampion) {
-		_generation = 1;
+	if (!_replayChampion && _trainingSettings.mode == TrainingMode::Overtake
+		&& !OvertakeTrainer::roadWideEnough(_track)) {
+		// Keep the loaded champion usable in lap time mode, then explain the refusal.
+		_mode = TrainingMode::LapTime;
+		_trainingSettings.mode = TrainingMode::LapTime;
+		_overtake.reset();
+		resetPopulation(&*_bestNetwork);
+		_trainingSettings.paused = true;
+		throw trackError(OvertakeTrainer::narrowRoadMessage(_track));
+	}
+	if (!_replayChampion && _trainingSettings.mode == TrainingMode::Overtake) {
+		// Resume an overtaker at the level it had reached.
+		const bool overtaker = saved.skill == ChampionSkill::Overtake && saved.skillLevel > 0.0f
+							   && saved.skillLevel <= 1.0f;
+		setTrainingMode(TrainingMode::Overtake,
+						overtaker ? saved.skillLevel : OvertakeCurriculum::startFraction);
 	} else {
-		_generation = 0;
-		evolvePopulation(0);
+		_mode = TrainingMode::LapTime;
+		_trainingSettings.mode = TrainingMode::LapTime;
+		_overtake.reset();
+		resetPopulation(&*_bestNetwork, _replayChampion);
 	}
 
 	_trainingSettings.paused = true;

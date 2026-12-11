@@ -91,7 +91,7 @@ void ImGuiLayer::shutdown() {
  * **********************************************************************/
 void ImGuiLayer::render(TrainingSettings& settings, const TrainingStats& stats) {
 	ImGui::SetNextWindowPos(ImVec2(0, 0));
-	ImGui::SetNextWindowSize(ImVec2(panelWidth, 440));
+	ImGui::SetNextWindowSize(ImVec2(panelWidth, 540));
 	ImGui::Begin("Entrainement");
 
 	if (ImGui::Button("Editeur de circuit")) _editorRequest = true;
@@ -99,6 +99,13 @@ void ImGuiLayer::render(TrainingSettings& settings, const TrainingStats& stats) 
 	ImGui::Checkbox("Afficher la simulation", &settings.showSimulation);
 	ImGui::Checkbox("Vue de tout le circuit", &settings.trackOverview);
 	ImGui::Checkbox("Entrainement accelere", &settings.accelerated);
+	int mode = settings.mode == TrainingMode::Overtake ? 1 : 0;
+	ImGui::TextUnformatted("Mode :");
+	ImGui::SameLine();
+	ImGui::RadioButton("Chrono", &mode, 0);
+	ImGui::SameLine();
+	ImGui::RadioButton("Depassement", &mode, 1);
+	settings.mode = mode == 1 ? TrainingMode::Overtake : TrainingMode::LapTime;
 
 	ImGui::Separator();
 	ImGui::Text("Generation : %llu", static_cast<unsigned long long> (stats.generation));
@@ -110,6 +117,17 @@ void ImGuiLayer::render(TrainingSettings& settings, const TrainingStats& stats) 
 		ImGui::Text("Record : %.3f s", stats.bestLapTime);
 	else
 		ImGui::TextUnformatted("Aucun champion");
+	ImGui::Text("Force des mutations : x%.2f", stats.mutationScale);
+	if (stats.rounds > 0) {
+		ImGui::Text("Lievre : %.0f %% de la vitesse max", stats.paceSpeedFraction * 100.0f);
+		ImGui::Text("Manche %llu / %llu", static_cast<unsigned long long>(stats.round + 1),
+					static_cast<unsigned long long>(stats.rounds));
+		ImGui::Text("Meilleur : %llu / %llu depassements propres",
+					static_cast<unsigned long long>(stats.lastCleanOvertakes),
+					static_cast<unsigned long long>(stats.rounds));
+		ImGui::Text("Population : %llu depassements propres",
+					static_cast<unsigned long long>(stats.lastPopulationOvertakes));
+	}
 	
 	ImGui::Separator();
 	ImGui::InputText("Fichier Champion", _championPath, sizeof(_championPath));
