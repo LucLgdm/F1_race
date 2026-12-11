@@ -4,7 +4,7 @@ Un **éditeur de circuits OpenGL / ImGui** est disponible : pièces droites ou a
 à la souris, sauvegarde, sélection de circuit et essai de conduite. Voir le [guide de l’éditeur](docs/TrackEditor.md).
 
 
-A top-down racing simulation written in C++20 with OpenGL and a neural network implemented from scratch. Twenty independent driving agents now learn through neuroevolution: evaluate driving trials, select a parent, preserve an elite, mutate descendants, and repeat.
+A top-down racing simulation written in C++20 with OpenGL and a neural network implemented from scratch. Twenty driving agents learn through neuroevolution: evaluate driving trials, rank them, keep the elites, breed mutated descendants from the best half, and repeat. Two training modes exist: **Chrono** (fastest solo lap) and **Depassement** (pass a speed-capped pace car without touching it, see [Overtake training](#overtake-training)).
 
 The project combines vehicle simulation, numerical observations, supervised backpropagation exercises, evolutionary driving, timed lap validation, and persistent champion/track files. A future reinforcement-learning implementation will provide a second autonomous learning approach for comparison.
 
@@ -13,10 +13,12 @@ The project combines vehicle simulation, numerical observations, supervised back
 - GLFW/OpenGL rendering with GLAD, a following camera, and keyboard driving support.
 - Rendering-independent `Simulation`, fixed physics at `1 / 120` second, and circular wall collisions.
 - Configurable rectangular tracks; the latest development circuit is `800 x 500` metres with a `20` metre road and a `2520` metre centreline.
-- Five wall-distance sensors, speed, and track-relative heading encoded as eight normalized inputs.
-- Independent agents using `8 -> 16 -> 16 -> 3` Tanh networks.
+- Observation version 2: five wall rays, five car rays, speed, heading, lateral position, three track lookaheads, and the nearest car ahead/behind, encoded as 23 normalized inputs.
+- Agents using `23 -> 16 -> 16 -> 3` Tanh networks; old 8-input champions are converted with zero weights on the new inputs, so they drive exactly as before.
 - Signed per-agent progress, best progress, and termination after insufficient progress.
-- Complete evolutionary generations with selection, weight/bias mutation, independent copies, and elite preservation.
+- Evolutionary generations with ranking, 4 unchanged elites, tournament parents from the best half, three mutation tiers, and a mutation strength that grows while nothing improves (`ML/Evolution`).
+- Overtaking scenario: one heat per network against a pace car driven by the champion, car-to-car contacts, a pace car speed curriculum, and fitness shaping (`ML/Overtake`, `ML/OvertakeTrainer`).
+- Accelerated training split across CPU cores (`Parallel.hpp`); a headless training benchmark.
 - Ordered lap checkpoints, lap count, and simulated-time lap timing in `Simulation`.
 - Selection prioritizing a completed lap and then the shortest lap time; progress ranks unsuccessful trials.
 - An in-memory global champion used as the parent after the first successful lap.
@@ -24,7 +26,7 @@ The project combines vehicle simulation, numerical observations, supervised back
 - Automatic file update on a new record; read/write round-trip tests pass.
 - Catch2 v3 / CTest tests for numerical ML, progress, selection, mutations, laps, and persistence.
 
-Agents have been observed completing circuits after six generations in one development run. This is an observed result, not a guaranteed convergence time. Reinforcement learning, an accelerated training loop, parallel evaluation, and an application-level track/champion loading workflow remain planned.
+Agents have been observed completing circuits after six generations in one development run. This is an observed result, not a guaranteed convergence time. Reinforcement learning remains planned.
 
 ## Requirements and build
 
@@ -235,6 +237,21 @@ The current range is 40 metres. If no wall is encountered within that range, the
 | 6 | Heading error | sine of the signed error |
 | 7 | Heading error | cosine of the signed error |
 
+These were the eight inputs of observation **version 1**. The current **version 2** (`CarObservation::inputCount = 23`) keeps them and adds what a car needs to race other cars and to anticipate corners. Other cars are passed to `observeCar()` as `OpponentState` snapshots taken at the start of the tick, so every car sees the same world whatever the update order.
+
+| Index | Input | Encoding |
+| --- | --- | --- |
+| 0-4 | Wall distances (left to right) | distance / 40 m |
+| 5-9 | Car distances on the same rays | distance / 40 m; 1 when no car is visible (a car behind a wall is hidden) |
+| 10 | Speed | speed / 50 m/s |
+| 11-12 | Heading error | sine, cosine |
+| 13 | Lateral position | offset from the centreline / half road width, left positive |
+| 14-16 | Upcoming turn at +30, +60, +100 m | track heading change / pi |
+| 17-19 | Nearest car ahead (within 100 m along the track) | gap / 100 m, lateral offset / road width, relative speed / 50 m/s; `1, 0, 0` when nobody |
+| 20-22 | Nearest car behind | same encoding |
+
+The 40 m rays alone are too short to brake for a corner at 50 m/s (about 83 m at 15 m/s²), hence the lookaheads. `CarObservation::legacyInputIndices` gives the place of each version 1 input; `Network::remapInputs()` widens an old network with zero weights on the new inputs, which leaves its outputs unchanged.
+
 The two orientation values avoid the discontinuity between angles near -pi and +pi. The reference direction is currently defined by the nearest segment of the rectangular track centreline, traversed clockwise. The upper straight points toward +X. The signed error is `car.heading() - track.referenceHeading(position)`, wrapped with `std::remainder()`.
 
 This reference heading changes abruptly at rectangular corners. A later track representation can provide a smoother tangent. It is an orientation observation. The separate `progressAt()` coordinate feeds the implemented progress tracker and lap counter.
@@ -442,7 +459,7 @@ Supervised learning is already implemented for numerical exercises and could sup
 
 ### Neuroevolution: population and generations
 
-Twenty networks share the architecture `8 -> 16 -> 16 -> 3`. Initially their weights are random. At generation end, `selectBestIndex(std::span<const AgentScore>)` selects a result according to these rules:
+Twenty networks share the architecture `23 -> 16 -> 16 -> 3`. Initially their weights are random. At generation end, the lap time mode ranks the whole population with `isBetterScore()` (the rule also used by `selectBestIndex(std::span<const AgentScore>)`):
 
 1. A completed validated lap beats an incomplete trial.
 2. Among completed laps, the shorter lap time wins.
@@ -451,19 +468,18 @@ Twenty networks share the architecture `8 -> 16 -> 16 -> 3`. Initially their wei
 
 The older overload taking `std::span<const float>` remains for numerical-score selection and its tests. `AgentScore` contains `completedLap`, `lapTime`, and `progress`.
 
-Before any successful lap, the best-progress network is the parent. After a successful lap, `Application` stores a global champion in `std::optional<Network>` and its record time. A successful candidate replaces it only with a strictly shorter lap time. `evolvePopulation()` copies that parent before touching the population.
+After a successful lap, `Application` stores a global champion in `std::optional<Network>` and its record time. A successful candidate replaces it only with a strictly shorter lap time.
 
-The diversified reproduction schedule for 20 agents is:
+`Evolution::nextGeneration()` (in `ML/Evolution`) then builds the next 20 networks from the ranking:
 
-| Group | Count | Mutation probability | Perturbation standard deviation |
-| --- | --- | --- | --- |
-| Unchanged elite | 1 | 0 | 0 |
-| Small mutations | 6 | 0.05 | 0.03 |
-| Medium mutations | 6 | 0.10 | 0.10 |
-| Large mutations | 5 | 0.20 | 0.30 |
-| Exploration slots | 2 | New random networks by default | Not applicable |
+| Group | Count | Content |
+| --- | --- | --- |
+| Elites | 4 | The four best networks, unchanged |
+| All-time champion | 0 or 1 | Kept unchanged when this generation did not match it |
+| Exploration | 2 | Fresh random networks, only while no lap has been completed |
+| Offspring | the rest | Parent = best of 3 random picks among the top half; mutation tiers cycle through (p 0.05, sigma 0.03), (0.10, 0.10), (0.20, 0.30) |
 
-An optional variant replaces the final two random networks with strongly mutated champion copies once a champion exists. Both configurations were discussed; use the branch actually selected in `evolvePopulation()`. Mutated copies are not guaranteed to finish a lap even when their parent does.
+The perturbation standard deviation is multiplied by an adaptive scale: after 5 generations without improvement it grows by x1.5, up to x4, and returns to x1 on the next improvement. The former schedule (a single parent, and very small mutations p 0.02 / sigma 0.005-0.015 once a champion existed) let the population collapse onto one solution. Mutated copies are not guaranteed to finish a lap even when their parent does.
 
 `Network::mutate()` traverses layers by reference; `Layer::mutate()` traverses neurons by reference. Each neuron's weights and bias are independently selected with a Bernoulli probability and receive a zero-mean normal perturbation. The generator is passed by reference. Zero probability or zero strength leaves parameters unchanged; invalid parameters raise the project's custom exception.
 
@@ -474,6 +490,18 @@ $$
 Normal perturbations have no hard amplitude bound. `strength` is a standard deviation. Ordinary value copies of the nested vectors preserve independent parameter storage, so mutating a child does not modify its parent. `Agent::setNetwork()`, `network()`, `mutateNetwork()`, and `randomizeNetwork()` support reproduction without copying the simulation or its start assignment.
 
 Generation transitions occur only after all agents become inactive. The elite is not mutated; descendants are evaluated afresh and do not inherit the parent's score. On an unchanged circuit with unchanged starting conditions, the elite can repeat an identical result; a plateau alone does not establish a mutation defect.
+
+### Overtake training
+
+In the lap time mode every car lives in its own `Simulation`: cars overlap without touching and cannot see each other, so no fitness could teach overtaking. The **Depassement** mode (radio button in the training panel; it needs a lap time champion and a road at least 20 m wide, otherwise it is refused with an explanation and the circuit stays available in Chrono mode) trains it explicitly:
+
+- **Heats.** Each network drives an `OvertakeHeat`: itself and a pace car driven by the frozen champion, its speed capped by `Agent::setSpeedLimit()`. Both cars observe each other; if their collision circles overlap the learner's trial ends, like a wall crash. Heats are independent, so they run in parallel and the 20 learners (red) are drawn chasing the same pace car (blue).
+- **Rounds.** A generation is 3 rounds, spread around the lap, each starting at the straightest stretch of its sector, with gaps of 25 / 40 / 32 m and different sides of the road. The pace car is re-centred when it cannot start from its side (checked by driving it alone first). Fitness is averaged over the rounds, so a network cannot memorize a single pass.
+- **Fitness** (`OvertakeResult::fitness()`): `progress + 40 * closing`, plus `2000 + 50 * (time left)` for an overtake (ahead by 5 m for 2 s), minus 1000 for a contact and 500 for a wall crash. `closing` is how many metres of the starting gap the learner took back. Without it, 60 generations only taught the cars to stop ramming and to trail behind: the overtake bonus was never found by chance. Closing in closer than a car length without contact requires moving aside, which gives evolution a gradual path to the pass.
+- **Curriculum** (`OvertakeCurriculum`): the pace car starts capped at 60 % of top speed and gains 5 % (up to 95 %) each time the best network passes it cleanly in all rounds for two generations in a row.
+- **Saving.** A network that improved and passed cleanly in every round is saved to `<champion>_overtake.f1` with skill `overtake`, its level, and its own flying lap time (it must still complete laps alone). Resuming that file in Depassement mode restarts at its level.
+
+The headless benchmark runs the same loop: `F1_training_benchmark circuits/rectangle.f1 overtake 60 [seed]`.
 
 ### Progress and termination
 
@@ -539,7 +567,7 @@ circuits/
 
 `rectangle.f1` is the implemented output example; the second file illustrates future independent circuit/champion bundles. The folder is created when needed and the current record file is updated after a shorter validated lap. Assign a distinct path to each circuit instead of overwriting another circuit's champion.
 
-Version 1 uses these records:
+Version 3 (current) adds `SKILL laptime|overtake <level>` after `CONTROLS` and writes `OBSERVATIONS 2 40 50`; only networks with the current 23 inputs can be saved. Versions 1 and 2 are still read: their observation version 1 networks are widened with `Network::remapInputs()` and `SavedChampion::upgradedFromLegacy` is set. Version 1 uses these records:
 
 | Record | Stored data |
 | --- | --- |
@@ -658,7 +686,7 @@ Next:
 6. Separate the training orchestration into a trainer and add interruption-safe persistence or full population checkpoints when needed.
 7. Implement reinforcement learning using backpropagation and compare it with neuroevolution under shared evaluation rules.
 
-The current independent trials have no car-to-car interaction. Racing, overtaking, and avoidance will require additional observations and evaluation rules.
+Overtaking is trained against a single pace car that does not defend. Next steps: a pace car that defends (weaving, or a trained network), then real multi-agent races where all cars share one world and the fitness counts positions gained.
 
 ## Observed training results
 
@@ -673,6 +701,19 @@ The numerical results below are development examples, not exhaustive gradient ch
 The network regression example trains on 21 values from -1 to +1 in increments of 0.1; 0.25 is an additional interpolation check. These examples establish useful learning behaviour but do not prove correctness on every architecture or generalization beyond the tested domain.
 
 Development checks also caught contradictory sample targets and an uninitialized layer-construction loop counter. Initialize loop counters (`std::size_t i = 0`) and remember that `reserve()` allocates capacity without creating elements.
+
+### Overtake training observations
+
+Headless runs (`F1_training_benchmark <champion> overtake N seed`, 4 cores, about 0.7 s per generation of 3 rounds):
+
+| Circuit | Result |
+| --- | --- |
+| `rectangle.f1` (20 m), 6 seeds, up to 100 generations | 4 of 6 reach the 95 % pace car: seeds 1, 4 and 7 within 25 generations, seed 20261211 only after its first clean pass at generation 66. Seeds 3 and 99 stay stuck following closely (fitness about 2300). Saved overtakers lap alone within 0.5 s of the original champion. |
+| `Le_Mans_2.f1` (20 m) | Pace car at 95 % within 25 generations, but the best overtaker no longer completes two solo laps, so it is not saved. |
+| `Le_Mans.f1` (15 m) | Partial (1/3 clean rounds after 40 generations); now refused, road under 20 m. |
+| `essais.f1` (12 m) | Not learned in 200 generations: the cars follow closely without contact, never pass. Now refused, road under 20 m (`OvertakeTrainer::minRoadWidth`). |
+
+Before the `closing` term, the same rectangle run stayed at 0 overtakes for 60 generations. These are development observations on a few seeds, not guarantees.
 
 ### Autonomous driving observations
 
